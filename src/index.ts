@@ -1,0 +1,88 @@
+import { Model, Plugin, Provider } from "@opencode/plugin";
+import { shouldSwitch } from "./errors.ts";
+import { findTargets, mayMixVersions, refOf } from "./match.ts";
+import { ALIAS_PROVIDER, aliasFields, targetFields, targetID } from "./models.ts";
+import { parseOptions } from "./options.ts";
+import { createRouter, type Route } from "./router.ts";
+
+// OpenCode sets the plugin up once per location. Rate limits belong to the account, so all of them share this.
+const cooldowns = new Map<string, number>();
+
+export default Plugin.define({
+  id: "model-router",
+  async setup(ctx) {
+    const options = parseOptions(ctx.options);
+    if (options.aliases.size === 0) return;
+    const router = createRouter({ cooldownMs: options.cooldownMs, cooldowns });
+    const warned = new Set<string>();
+    const warn = (message: string) => {
+      if (warned.has(message)) return;
+      warned.add(message);
+      console.warn(`[model-router] ${message}`);
+    };
+
+    const providerID = Provider.ID.make(ALIAS_PROVIDER);
+    await ctx.provider.transform((editor) => {
+      editor.add({
+        info: { ...Provider.Info.empty(providerID), name: "Alias", activation: "enabled" },
+        models: [],
+      });
+    });
+
+    // Model transforms see only connected providers and rerun when that changes, so targets follow sign-ins.
+    await ctx.model.transform((editor) => {
+      const models = editor.list().filter((model) => model.providerID !== ALIAS_PROVIDER);
+      const routes = new Map<string, Route>();
+      for (const [alias, { name, strategy, source }] of options.aliases) {
+        const [first, ...others] = findTargets(source, models);
+        if (!first) {
+          warn(`${alias}: no connected provider has a matching model`);
+          continue;
+        }
+        const targets = [first, ...others] as const;
+        if (source.type === "match" && mayMixVersions(targets))
+          warn(
+            `${alias}: release dates differ, so these may be different versions: ${targets.map(refOf).join(", ")}`,
+          );
+        for (const target of targets)
+          editor.update(ALIAS_PROVIDER, targetID(alias, refOf(target)), (draft) => {
+            Object.assign(draft, targetFields(target));
+          });
+        editor.update(ALIAS_PROVIDER, alias, (draft) => {
+          Object.assign(draft, aliasFields(name, targets));
+        });
+        routes.set(alias, {
+          strategy,
+          targets: targets.map((target) => ({
+            id: targetID(alias, refOf(target)),
+            ref: refOf(target),
+          })),
+        });
+      }
+      router.setRoutes(routes);
+    });
+
+    await ctx.session.hook("experimental.model.resolve", (event) => {
+      if (event.model.providerID !== ALIAS_PROVIDER) return;
+      const target = router.resolve(event.sessionID, event.model.id);
+      // The variant stays: the alias offers only variants that every target has.
+      if (target) event.model = { ...event.model, id: Model.ID.make(target.id) };
+    });
+
+    await ctx.session.hook("retry", (event) => {
+      if (
+        event.model.providerID !== ALIAS_PROVIDER ||
+        !shouldSwitch(event.error, event.decision.retry)
+      )
+        return;
+      const another = router.fail({
+        sessionID: event.sessionID,
+        targetID: event.model.id,
+        attempt: event.attempt,
+        retryAfterMs: event.error.retryAfterMs,
+      });
+      // Otherwise OpenCode's own decision and backoff stand.
+      if (another) event.decision = { retry: true, delay: 0 };
+    });
+  },
+});
