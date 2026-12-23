@@ -1,0 +1,7 @@
+{
+  "name": "observer",
+  "type": "module",
+  "exports": {
+    ".": "./index.js"
+  }
+}

@@ -13,7 +13,8 @@
     "fmt": "oxfmt --check .",
     "fmt:fix": "oxfmt --write .",
     "check": "npm run lint && npm run fmt && npm run typecheck",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "test:integration": "node --test \"test/integration/*.test.ts\""
   },
   "devDependencies": {
     "@opencode/plugin": "^2.6.7",
