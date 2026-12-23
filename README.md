@@ -57,6 +57,10 @@ is in order of preference for `fallback`.
   target on cooldown or an earlier target recovers. Switching loses the prompt cache and signed reasoning.
 - **Moves on:** rate limit, overload and server errors, network and timeouts, auth, quota and plan limits, unreadable
   output, and 404 (the provider doesn't serve the model).
+- **Disabled models are never used.** Every request and retry checks OpenCode's final model list, so disabling a model in
+  config or disconnecting its provider takes effect at once, also for a session already using it. If the list can't be
+  read, no target is used. With none left, the request fails with an error that names the alias. The alias itself stays
+  in the picker.
 - **Doesn't move on:** other invalid requests, content filter, unsupported operations. OpenCode handles context
   overflow and media limits before plugins see them.
 - **Each target gets one immediate try per failure sequence.** After that OpenCode's normal retry decision and backoff
@@ -82,13 +86,17 @@ It can still be wrong:
 
 ## Limitations
 
-- **Your config's per-model edits don't reach targets.** OpenCode applies `providers.<id>.models.<model>` after plugins,
-  so the copies miss its settings, headers, variants and `disabled`. `limit` and provider-level settings do apply. List
-  this plugin after other plugins that change models, for the same reason.
+- **Your config's per-model settings, headers and variants don't reach targets.** OpenCode applies
+  `providers.<id>.models.<model>` after plugins, so the copies miss them. `disabled`, `limit` and provider-level settings
+  do work. List this plugin after other plugins that change models, for the same reason.
+  - The final model list has these edits, but already merged with the provider's own settings and headers, which can
+    include keys. Copying from it would freeze those into the target, and telling them apart again is guesswork.
+  - The smallest fix is in OpenCode: let a plugin ask for its model transform to run after config, for example
+    `ctx.model.transform(callback, { phase: "final" })`. The copy would then see the final, unmerged models.
 - **System prompts and edit tools depend on words in the model ID,** such as "claude" or "gpt-". Target IDs contain the
   real ID, so they normally get the right ones. The alias name is in the ID too: don't put one family's name in an alias
   that also has targets from another. Kimi is matched by family, which hidden models don't expose, so Kimi models without
-  "kimi" in their ID miss its prompt.
+  "kimi" in their ID miss its prompt. Fixing this needs OpenCode to match on `modelID` and to find hidden models.
 - `github-copilot/auto` can't be a target, because Copilot chooses its model itself.
 - After a failed compaction, OpenCode retries without choosing a model again, so the first retry hits the same target.
   Titles and one-off generations use the session's target but never report failures here.
