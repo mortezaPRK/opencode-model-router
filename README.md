@@ -6,9 +6,12 @@ protocol.
 
 ## Status
 
-**Experimental. Needs a patched OpenCode.** Targets carry a `providerOverride` field that released OpenCode ignores, so
-without the core patch a target can't use its real provider's login. The field's shape is still under review and is only
-set in `targetFields` in `src/models.ts`.
+**Experimental. Needs a patched OpenCode.** Targets carry `experimental.providerOverride: { id }`, which released
+OpenCode ignores, so without the core patch a target can't use its real provider's login. It is only set in
+`targetFields` in `src/models.ts`.
+
+Each target is a hidden model such as `alias/opus@github-copilot/claude-opus-5.6`, copied from the real one. Session
+history records that ID.
 
 Background: [docs/opencode-model-alias-findings.md](docs/opencode-model-alias-findings.md). Its verdict on routes A and
 B is superseded by this design.
@@ -79,6 +82,14 @@ It can still be wrong:
 
 ## Limitations
 
+- **Your config's per-model edits don't reach targets.** OpenCode applies `providers.<id>.models.<model>` after plugins,
+  so the copies miss its settings, headers, variants and `disabled`. `limit` and provider-level settings do apply. List
+  this plugin after other plugins that change models, for the same reason.
+- **System prompts and edit tools depend on words in the model ID,** such as "claude" or "gpt-". Target IDs contain the
+  real ID, so they normally get the right ones. The alias name is in the ID too: don't put one family's name in an alias
+  that also has targets from another. Kimi is matched by family, which hidden models don't expose, so Kimi models without
+  "kimi" in their ID miss its prompt.
+- `github-copilot/auto` can't be a target, because Copilot chooses its model itself.
 - After a failed compaction, OpenCode retries without choosing a model again, so the first retry hits the same target.
   Titles and one-off generations use the session's target but never report failures here.
 - A failed target is skipped by itself, not its whole provider.
