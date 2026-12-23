@@ -13,6 +13,8 @@ OpenCode ignores, so without the core patch a target can't use its real provider
 Each target is a hidden model such as `alias/opus@github-copilot/claude-opus-5.6`, copied from the real one. Session
 history records that ID.
 
+Tested with a real Copilot login: [docs/copilot-login-test.md](docs/copilot-login-test.md). ChatGPT is untested.
+
 Background: [docs/opencode-model-alias-findings.md](docs/opencode-model-alias-findings.md). Its verdict on routes A and
 B is superseded by this design.
 
