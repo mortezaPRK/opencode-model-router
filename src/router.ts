@@ -17,8 +17,8 @@ export type Usable = (ref: string) => boolean;
 
 interface SessionState {
   current?: string;
-  /** Refs that failed in the current failure sequence. */
-  readonly tried: Set<string>;
+  /** Refs that failed in the current failure sequence, with when to retry each. Undefined: retrying it can't help. */
+  readonly tried: Map<string, number | undefined>;
 }
 
 interface Dependencies {
@@ -46,7 +46,7 @@ export function createRouter({
 
   const session = (sessionID: string, alias: string) => {
     const key = `${sessionID}\n${alias}`;
-    const state = sessions.get(key) ?? { tried: new Set<string>() };
+    const state = sessions.get(key) ?? { tried: new Map<string, number | undefined>() };
     sessions.delete(key);
     sessions.set(key, state);
     if (sessions.size > maxSessions) sessions.delete(sessions.keys().next().value!);
@@ -56,10 +56,11 @@ export function createRouter({
   const pick = (
     strategy: Strategy,
     targets: readonly [Target, ...Target[]],
-    tried: ReadonlySet<string>,
+    tried: SessionState["tried"],
   ) => {
     const untried = targets.filter((target) => !tried.has(target.ref));
-    const pool = untried.length > 0 ? untried : targets;
+    const retryable = targets.filter((target) => tried.get(target.ref) !== undefined);
+    const pool = [untried, retryable, targets].find((targets) => targets.length > 0)!;
     const until = (target: Target) => cooldowns.get(target.ref) ?? 0;
     const ready = pool.filter((target) => until(target) <= now());
     if (ready.length === 0)
@@ -87,33 +88,41 @@ export function createRouter({
     },
 
     /**
-     * Records that a target failed and says whether the session has another one to try now. `attempt` is the retry
-     * hook's: 2 is the first failure of a request, which starts a new failure sequence.
+     * Records that a target failed and returns how long to wait before the session's next try, or undefined to leave
+     * that to OpenCode. `attempt` is the retry hook's: 2 is the first failure of a request, which starts a new failure
+     * sequence. `backoffMs` is the wait once every target has failed.
      */
     fail(input: {
       sessionID: string;
       targetID: string;
       attempt: number;
+      retryable: boolean;
+      backoffMs: number;
       retryAfterMs?: number | undefined;
       usable: Usable;
-    }): boolean {
+    }): number | undefined {
       for (const [alias, route] of routes) {
         const target = route.targets.find((target) => target.id === input.targetID);
         if (!target) continue;
-        const wait = Math.min(Math.max(cooldownMs, input.retryAfterMs ?? 0), MAX_COOLDOWN_MS);
-        cooldowns.set(target.ref, now() + wait);
-        const state = session(input.sessionID, alias);
-        if (state.current === target.ref) delete state.current;
-        if (input.attempt <= 2) state.tried.clear();
-        // Compaction retries without resolving again, so the same target can fail twice in a row.
-        const repeated = state.tried.has(target.ref);
-        state.tried.add(target.ref);
-        return (
-          !repeated &&
-          route.targets.some((target) => !state.tried.has(target.ref) && input.usable(target.ref))
+        const retryAfter = Math.min(input.retryAfterMs ?? 0, MAX_COOLDOWN_MS);
+        cooldowns.set(
+          target.ref,
+          now() + Math.min(Math.max(cooldownMs, retryAfter), MAX_COOLDOWN_MS),
         );
+        const state = session(input.sessionID, alias);
+        if (input.attempt <= 2) state.tried.clear();
+        state.tried.set(target.ref, input.retryable ? now() + retryAfter : undefined);
+        // Compaction retries without resolving again, so another target wouldn't be used.
+        if (state.current !== target.ref) return undefined;
+        delete state.current;
+        const [first, ...others] = route.targets.filter((target) => input.usable(target.ref));
+        if (!first) return undefined;
+        const next = pick(route.strategy, [first, ...others], state.tried);
+        if (!state.tried.has(next.ref)) return 0;
+        const retryAt = state.tried.get(next.ref);
+        return retryAt === undefined ? undefined : Math.max(input.backoffMs, retryAt - now());
       }
-      return false;
+      return undefined;
     },
   };
 }

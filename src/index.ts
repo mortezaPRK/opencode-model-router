@@ -94,15 +94,23 @@ export default Plugin.define({
         !shouldSwitch(event.error, event.decision.retry)
       )
         return;
-      const another = router.fail({
+      const { decision, attempt } = event;
+      const { retryAfterMs } = event.error;
+      const delay = router.fail({
         sessionID: event.sessionID,
         targetID: event.model.id,
-        attempt: event.attempt,
-        retryAfterMs: event.error.retryAfterMs,
+        attempt,
+        retryable: decision.retry,
+        // OpenCode's delay includes this target's retry-after, which doesn't matter when the next try is elsewhere.
+        backoffMs:
+          decision.retry && retryAfterMs === undefined
+            ? decision.delay
+            : Math.min(1000 * 2 ** (attempt - 1), 10_000),
+        retryAfterMs,
         usable: await usableModels(),
       });
-      // Otherwise OpenCode's own decision and backoff stand.
-      if (another) event.decision = { retry: true, delay: 0 };
+      // OpenCode still limits the number of retries.
+      if (delay !== undefined) event.decision = { retry: true, delay };
     });
   },
 });

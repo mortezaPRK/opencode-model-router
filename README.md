@@ -63,9 +63,12 @@ is in order of preference for `fallback`.
   in the picker.
 - **Doesn't move on:** other invalid requests, content filter, unsupported operations. OpenCode handles context
   overflow and media limits before plugins see them.
-- **Each target gets one immediate try per failure sequence.** After that OpenCode's normal retry decision and backoff
-  stand, and its retries use the target whose cooldown ends first. Cooldowns follow the provider's retry-after, up to 15
-  minutes.
+- **Each target gets one immediate try per failure sequence.** After that, the ones that a retry can help (not a
+  rejected login, say) are retried with OpenCode's backoff, whichever cooldown ends first. OpenCode allows ten retries, so
+  this gives up after about 80 seconds, or later with a long retry-after. The error shown is the last target's. Cooldowns
+  follow the provider's retry-after, up to 15 minutes.
+- **A reply cut off midway** stays visible with an error, and the next target answers from the start. Tools that already
+  ran are in its history and don't run again.
 - **Limits:** the alias shows the smallest context, input and output limits, and only the input types, tools support
   and variants that every target has. The chosen variant is passed on by name, with the target's own settings for it.
 
@@ -86,7 +89,7 @@ It can still be wrong:
 
 ## Limitations
 
-- **Your config's per-model settings, headers and variants don't reach targets.** OpenCode applies
+- **Your config's per-model settings, headers, variants, `modelID` and `package` don't reach targets.** OpenCode applies
   `providers.<id>.models.<model>` after plugins, so the copies miss them. `disabled`, `limit` and provider-level settings
   do work. List this plugin after other plugins that change models, for the same reason.
   - The final model list has these edits, but already merged with the provider's own settings and headers, which can
@@ -98,8 +101,9 @@ It can still be wrong:
   that also has targets from another. Kimi is matched by family, which hidden models don't expose, so Kimi models without
   "kimi" in their ID miss its prompt. Fixing this needs OpenCode to match on `modelID` and to find hidden models.
 - `github-copilot/auto` can't be a target, because Copilot chooses its model itself.
-- After a failed compaction, OpenCode retries without choosing a model again, so the first retry hits the same target.
-  Titles and one-off generations use the session's target but never report failures here.
+- After a failed compaction, OpenCode retries without choosing a model again. All its retries hit the same target, for up
+  to about 80 seconds, and then the compaction or the prompt that needed it fails. The next prompt uses another target.
+  Titles and one-off generations use the session's target but never report failures here, so they don't move on either.
 - A failed target is skipped by itself, not its whole provider.
 - Cooldowns and session choices are in memory and reset when OpenCode restarts.
 - A provider that lists a model several times, such as Bedrock's regions, gets one target for each, and so a larger
@@ -108,3 +112,8 @@ It can still be wrong:
 ## Development
 
 `npm install`, then `npm run check` and `npm test` (Node 24 or later). There is no build: OpenCode loads the TypeScript.
+
+`OPENCODE_REPO=/path/to/patched/opencode npm run test:integration` runs the patched OpenCode from source (needs Bun and its
+`bun install`) against fake providers for Anthropic messages, chat completions and OpenAI responses. It takes about two
+minutes. Everything stays in a temporary folder, and on macOS a sandbox also blocks the network and your own OpenCode
+data. Tests marked `todo` describe what needs a change in OpenCode.

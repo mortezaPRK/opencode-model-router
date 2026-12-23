@@ -119,6 +119,8 @@ test("match: far apart release dates under one ID are suspicious", () => {
   assert.equal(mayMixVersions([at("a/opus-5.6", 1000), at("b/opus-5.5", 900)]), false);
 });
 
+const BACKOFF = 4000;
+
 function setup(strategy: Route["strategy"], names = ["a", "b", "c"], extra: object = {}) {
   const clock = { now: 1_000_000, random: 0 };
   const disabled = new Set<string>();
@@ -139,8 +141,21 @@ function setup(strategy: Route["strategy"], names = ["a", "b", "c"], extra: obje
     disabled,
     router,
     use: (session: string, alias = "x") => router.resolve(session, alias, usable)?.ref[0],
-    fail: (session: string, name: string, attempt = 2, retryAfterMs?: number) =>
-      router.fail({ sessionID: session, targetID: `x@${name}/m`, attempt, retryAfterMs, usable }),
+    fail: (
+      session: string,
+      name: string,
+      attempt = 2,
+      { retryable = true, retryAfterMs }: { retryable?: boolean; retryAfterMs?: number } = {},
+    ) =>
+      router.fail({
+        sessionID: session,
+        targetID: `x@${name}/m`,
+        attempt,
+        retryable,
+        backoffMs: BACKOFF,
+        retryAfterMs,
+        usable,
+      }),
   };
 }
 
@@ -148,7 +163,7 @@ test("fallback: order, stickiness and shared cooldown", () => {
   const { clock, use, fail } = setup("fallback");
   assert.equal(use("s1"), "a");
   assert.equal(use("s2"), "a");
-  assert.equal(fail("s1", "a"), true);
+  assert.equal(fail("s1", "a"), 0);
   assert.equal(use("s1"), "b");
   assert.equal(use("s3"), "b", "a new session avoids the cooling target");
   assert.equal(use("s4", "y"), "b", "another alias shares the cooldown");
@@ -174,30 +189,52 @@ test("balance: chosen per session among ready targets", () => {
 test("each target is tried once per failure sequence", () => {
   const { clock, use, fail } = setup("fallback");
   use("s");
-  assert.equal(fail("s", "a", 2), true);
+  assert.equal(fail("s", "a", 2), 0);
   assert.equal(use("s"), "b");
-  assert.equal(fail("s", "b", 3), true);
+  assert.equal(fail("s", "b", 3), 0);
   assert.equal(use("s"), "c");
   clock.now += 1000;
-  assert.equal(fail("s", "c", 4), false);
+  assert.equal(fail("s", "c", 4), BACKOFF);
   assert.equal(use("s"), "a", "OpenCode's own retry uses the target that is ready soonest");
-  assert.equal(fail("s", "a", 5), false);
+  assert.equal(fail("s", "a", 5), BACKOFF);
   assert.equal(use("s"), "b");
-  assert.equal(fail("s", "b", 2), true, "a new request starts a new sequence");
+  assert.equal(fail("s", "b", 2), 0, "a new request starts a new sequence");
 });
 
 test("a target that fails again without a new resolve is not retried at once", () => {
   const { use, fail } = setup("fallback");
   use("s");
-  assert.equal(fail("s", "a", 2), true);
-  assert.equal(fail("s", "a", 3), false);
+  assert.equal(fail("s", "a", 2), 0);
+  assert.equal(fail("s", "a", 3), undefined);
+});
+
+test("a target that can't recover doesn't end a sequence that another one can", () => {
+  const { use, fail } = setup("fallback");
+  const signedOut = { retryable: false };
+  use("s");
+  assert.equal(fail("s", "a", 2, signedOut), 0);
+  use("s");
+  assert.equal(fail("s", "b", 3), 0);
+  use("s");
+  assert.equal(fail("s", "c", 4, signedOut), BACKOFF);
+  assert.equal(use("s"), "b", "not the signed-out one that is ready soonest");
+  assert.equal(fail("s", "b", 5, signedOut), undefined, "none can recover");
+});
+
+test("after every target failed, the wait is the next one's, not the last one's", () => {
+  const { use, fail } = setup("fallback", ["a", "b"]);
+  use("s");
+  assert.equal(fail("s", "a", 2, { retryAfterMs: 90_000 }), 0);
+  use("s");
+  assert.equal(fail("s", "b", 3, { retryAfterMs: 600_000 }), 90_000);
+  assert.equal(use("s"), "a");
 });
 
 test("an untried target is used even while it cools down", () => {
   const { use, fail } = setup("fallback", ["a", "b"]);
   fail("other", "b");
   use("s");
-  assert.equal(fail("s", "a"), true);
+  assert.equal(fail("s", "a"), 0);
   assert.equal(use("s"), "b");
 });
 
@@ -221,9 +258,9 @@ test("a disabled source doesn't count as another target", () => {
   const { use, fail, disabled } = setup("fallback");
   use("s");
   disabled.add("b/m");
-  assert.equal(fail("s", "a", 2), true);
+  assert.equal(fail("s", "a", 2), 0);
   assert.equal(use("s"), "c");
-  assert.equal(fail("s", "c", 3), false);
+  assert.equal(fail("s", "c", 3), BACKOFF);
   assert.equal(use("s"), "a", "not the untried but disabled one");
 });
 
@@ -231,16 +268,16 @@ test("an only target that is disabled leaves nothing, even while others cool dow
   const { use, fail, disabled } = setup("fallback", ["a"]);
   disabled.add("a/m");
   assert.equal(use("s"), undefined);
-  assert.equal(fail("s", "a"), false);
+  assert.equal(fail("s", "a"), undefined);
 });
 test("retry-after extends the cooldown, up to 15 minutes", () => {
   const { clock, use, fail } = setup("fallback", ["a", "b"]);
-  fail("s", "a", 2, 5 * 60_000);
+  fail("s", "a", 2, { retryAfterMs: 5 * 60_000 });
   clock.now += 5 * 60_000 - 1;
   assert.equal(use("new1"), "b");
   clock.now += 1;
   assert.equal(use("new2"), "a");
-  fail("s", "a", 2, 7 * DAY);
+  fail("s", "a", 2, { retryAfterMs: 7 * DAY });
   clock.now += 15 * 60_000;
   assert.equal(use("new3"), "a");
 });
@@ -251,9 +288,9 @@ test("changed routes, unknown models and one target", () => {
     router.resolve("s", "x@a/m", () => true),
     undefined,
   );
-  assert.equal(fail("s", "zzz"), false);
+  assert.equal(fail("s", "zzz"), undefined);
   use("s");
-  assert.equal(fail("s", "a"), false);
+  assert.equal(fail("s", "a"), BACKOFF);
   assert.equal(use("s"), "a");
   router.setRoutes(
     new Map([["x", { strategy: "fallback", targets: [{ id: "x@b/m", ref: "b/m" }] }]]),
