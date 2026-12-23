@@ -66,14 +66,29 @@ export default Plugin.define({
       router.setRoutes(routes);
     });
 
-    await ctx.session.hook("experimental.model.resolve", (event) => {
+    // Config can disable a model after the transform above has copied it. The final list holds only enabled models of
+    // available providers, so it decides on every request. If it can't be read, no target is used.
+    const usableModels = async () => {
+      const models = await ctx.model.list().catch((error: unknown) => {
+        console.warn("[model-router] couldn't read the model list", error);
+        return { data: [] };
+      });
+      const refs = new Set(models.data.map(refOf));
+      return (ref: string) => refs.has(ref);
+    };
+
+    await ctx.session.hook("experimental.model.resolve", async (event) => {
       if (event.model.providerID !== ALIAS_PROVIDER) return;
-      const target = router.resolve(event.sessionID, event.model.id);
+      const target = router.resolve(event.sessionID, event.model.id, await usableModels());
+      if (!target)
+        throw new Error(
+          `${ALIAS_PROVIDER}/${event.model.id} has no usable target: its models are disabled or their providers aren't connected`,
+        );
       // The variant stays: the alias offers only variants that every target has.
-      if (target) event.model = { ...event.model, id: Model.ID.make(target.id) };
+      event.model = { ...event.model, id: Model.ID.make(target.id) };
     });
 
-    await ctx.session.hook("retry", (event) => {
+    await ctx.session.hook("retry", async (event) => {
       if (
         event.model.providerID !== ALIAS_PROVIDER ||
         !shouldSwitch(event.error, event.decision.retry)
@@ -84,6 +99,7 @@ export default Plugin.define({
         targetID: event.model.id,
         attempt: event.attempt,
         retryAfterMs: event.error.retryAfterMs,
+        usable: await usableModels(),
       });
       // Otherwise OpenCode's own decision and backoff stand.
       if (another) event.decision = { retry: true, delay: 0 };

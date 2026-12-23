@@ -121,6 +121,8 @@ test("match: far apart release dates under one ID are suspicious", () => {
 
 function setup(strategy: Route["strategy"], names = ["a", "b", "c"], extra: object = {}) {
   const clock = { now: 1_000_000, random: 0 };
+  const disabled = new Set<string>();
+  const usable = (ref: string) => !disabled.has(ref);
   const router = createRouter({
     cooldownMs: 60_000,
     now: () => clock.now,
@@ -134,10 +136,11 @@ function setup(strategy: Route["strategy"], names = ["a", "b", "c"], extra: obje
   router.setRoutes(new Map(["x", "y"].map((alias) => [alias, route(alias)])));
   return {
     clock,
+    disabled,
     router,
-    use: (session: string, alias = "x") => router.resolve(session, alias)?.ref[0],
+    use: (session: string, alias = "x") => router.resolve(session, alias, usable)?.ref[0],
     fail: (session: string, name: string, attempt = 2, retryAfterMs?: number) =>
-      router.fail({ sessionID: session, targetID: `x@${name}/m`, attempt, retryAfterMs }),
+      router.fail({ sessionID: session, targetID: `x@${name}/m`, attempt, retryAfterMs, usable }),
   };
 }
 
@@ -198,6 +201,38 @@ test("an untried target is used even while it cools down", () => {
   assert.equal(use("s"), "b");
 });
 
+test("disabled sources are never chosen", () => {
+  for (const strategy of ["fallback", "balance"] as const) {
+    const { router, use, disabled } = setup(strategy, ["a", "b"]);
+    disabled.add("a/m");
+    assert.equal(use("s1"), "b", strategy);
+    disabled.add("b/m");
+    assert.equal(use("s1"), undefined, "disabled while the session uses it");
+    disabled.delete("a/m");
+    assert.equal(use("s1"), "a", "enabled again");
+    assert.equal(
+      router.resolve("s2", "missing", () => true),
+      undefined,
+    );
+  }
+});
+
+test("a disabled source doesn't count as another target", () => {
+  const { use, fail, disabled } = setup("fallback");
+  use("s");
+  disabled.add("b/m");
+  assert.equal(fail("s", "a", 2), true);
+  assert.equal(use("s"), "c");
+  assert.equal(fail("s", "c", 3), false);
+  assert.equal(use("s"), "a", "not the untried but disabled one");
+});
+
+test("an only target that is disabled leaves nothing, even while others cool down", () => {
+  const { use, fail, disabled } = setup("fallback", ["a"]);
+  disabled.add("a/m");
+  assert.equal(use("s"), undefined);
+  assert.equal(fail("s", "a"), false);
+});
 test("retry-after extends the cooldown, up to 15 minutes", () => {
   const { clock, use, fail } = setup("fallback", ["a", "b"]);
   fail("s", "a", 2, 5 * 60_000);
@@ -212,7 +247,10 @@ test("retry-after extends the cooldown, up to 15 minutes", () => {
 
 test("changed routes, unknown models and one target", () => {
   const { router, use, fail } = setup("fallback", ["a"]);
-  assert.equal(router.resolve("s", "x@a/m"), undefined);
+  assert.equal(
+    router.resolve("s", "x@a/m", () => true),
+    undefined,
+  );
   assert.equal(fail("s", "zzz"), false);
   use("s");
   assert.equal(fail("s", "a"), false);

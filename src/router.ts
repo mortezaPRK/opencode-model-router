@@ -12,6 +12,9 @@ export interface Route {
   readonly targets: readonly Target[];
 }
 
+/** Whether a real `provider/model` may be used right now. */
+export type Usable = (ref: string) => boolean;
+
 interface SessionState {
   current?: string;
   /** Refs that failed in the current failure sequence. */
@@ -50,14 +53,18 @@ export function createRouter({
     return state;
   };
 
-  const pick = (route: Route, tried: ReadonlySet<string>) => {
-    const untried = route.targets.filter((target) => !tried.has(target.ref));
-    const pool = untried.length > 0 ? untried : route.targets;
+  const pick = (
+    strategy: Strategy,
+    targets: readonly [Target, ...Target[]],
+    tried: ReadonlySet<string>,
+  ) => {
+    const untried = targets.filter((target) => !tried.has(target.ref));
+    const pool = untried.length > 0 ? untried : targets;
     const until = (target: Target) => cooldowns.get(target.ref) ?? 0;
     const ready = pool.filter((target) => until(target) <= now());
     if (ready.length === 0)
       return pool.reduce((best, target) => (until(target) < until(best) ? target : best));
-    return route.strategy === "balance" ? ready[Math.floor(random() * ready.length)]! : ready[0]!;
+    return strategy === "balance" ? ready[Math.floor(random() * ready.length)]! : ready[0]!;
   };
 
   return {
@@ -65,13 +72,16 @@ export function createRouter({
       routes = next;
     },
 
-    /** The target that serves this session's next request, or undefined when `alias` isn't an alias. */
-    resolve(sessionID: string, alias: string): Target | undefined {
+    /** The target that serves this session's next request, or undefined when none is usable. */
+    resolve(sessionID: string, alias: string, usable: Usable): Target | undefined {
       const route = routes.get(alias);
-      if (!route || route.targets.length === 0) return undefined;
+      const [first, ...others] = route?.targets.filter((target) => usable(target.ref)) ?? [];
+      if (!route || !first) return undefined;
+      const targets = [first, ...others] as const;
       const state = session(sessionID, alias);
       const target =
-        route.targets.find((target) => target.ref === state.current) ?? pick(route, state.tried);
+        targets.find((target) => target.ref === state.current) ??
+        pick(route.strategy, targets, state.tried);
       state.current = target.ref;
       return target;
     },
@@ -85,6 +95,7 @@ export function createRouter({
       targetID: string;
       attempt: number;
       retryAfterMs?: number | undefined;
+      usable: Usable;
     }): boolean {
       for (const [alias, route] of routes) {
         const target = route.targets.find((target) => target.id === input.targetID);
@@ -97,7 +108,10 @@ export function createRouter({
         // Compaction retries without resolving again, so the same target can fail twice in a row.
         const repeated = state.tried.has(target.ref);
         state.tried.add(target.ref);
-        return !repeated && route.targets.some((target) => !state.tried.has(target.ref));
+        return (
+          !repeated &&
+          route.targets.some((target) => !state.tried.has(target.ref) && input.usable(target.ref))
+        );
       }
       return false;
     },
