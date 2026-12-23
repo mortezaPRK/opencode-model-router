@@ -1,0 +1,28 @@
+{
+  "name": "opencode-model-router",
+  "version": "0.0.0",
+  "private": true,
+  "description": "OpenCode plugin: model aliases with fallback and load balancing across providers.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc",
+    "lint": "oxlint src test",
+    "fmt": "oxfmt --check .",
+    "fmt:fix": "oxfmt --write .",
+    "check": "npm run lint && npm run fmt && npm run typecheck",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "^2.6.7",
+    "@types/node": "^26.6.12",
+    "oxfmt": "^0.84.0",
+    "oxlint": "^1.99.0",
+    "typescript": "^7.1.2"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
