@@ -3,18 +3,29 @@ import type { Model } from "@opencode/plugin";
 type Info = Model.Info;
 export const ALIAS_PROVIDER = "alias";
 
-/** Hidden from the picker and unique per alias, so a target's ref leads back to its alias. */
+/**
+ * One fixed ID per target, so an ID never changes provider and OpenCode never replays one provider's signed reasoning to
+ * another. It contains the real model ID because OpenCode picks system prompts and edit tools by looking for names such
+ * as "claude" in the ID.
+ */
 export const targetID = (alias: string, ref: string) => `${alias}@${ref}`;
 
 /**
- * The hidden copy of a real model. ALL knowledge of the OpenCode core patch lives here: `providerOverride` is its new
- * field, a partial Provider.Info that makes core use the real provider's connection, defaults and hooks.
+ * The hidden copy of a real model. All knowledge of the OpenCode core patch lives here: `experimental.providerOverride`
+ * makes core serve the model with the real provider's login, endpoint, headers, settings and hooks. `providerPackage` is
+ * that provider's default, for models that don't name a package.
  */
-export function targetFields(source: Info) {
+export function targetFields(source: Info, providerPackage: string | undefined) {
   const { id: _id, providerID, experimental, ...rest } = source;
   // `speed.base` names a model of the source's provider, which doesn't exist here.
   const { speed: _speed, ...kept } = experimental ?? {};
-  return { ...rest, experimental: kept, enabled: false, providerOverride: { id: providerID } };
+  const modelPackage = source.package ?? providerPackage;
+  return {
+    ...rest,
+    ...(modelPackage ? { package: modelPackage } : {}),
+    experimental: { ...kept, providerOverride: { id: providerID } },
+    enabled: false,
+  };
 }
 
 /** The visible model promises only what every target can do. */

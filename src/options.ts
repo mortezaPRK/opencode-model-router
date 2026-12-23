@@ -19,6 +19,7 @@ export interface Options {
 }
 
 const DEFAULT_COOLDOWN_SECONDS = 60;
+const COPILOT_AUTO = "github-copilot/auto";
 
 /** Throws with the offending path, so a bad config stops the plugin instead of half-working. */
 export function parseOptions(input: unknown): Options {
@@ -54,12 +55,18 @@ function parseAlias(id: string, input: unknown): AliasOptions {
     for (const ref of refs)
       if (!/^[^/#]+\/[^#]+$/.test(ref))
         throw new Error(`${path}.targets: "${ref}" must look like "provider/model"`);
+    if (refs.includes(COPILOT_AUTO))
+      throw new Error(
+        `${path}.targets: ${COPILOT_AUTO} can't be a target, because Copilot chooses its model itself`,
+      );
     return { name, strategy, source: { type: "targets", refs } };
   }
   const ids = strings(
     typeof alias.match === "string" ? [alias.match] : alias.match,
     `${path}.match`,
   );
+  if (ids.some((id) => /^(?:.*\/)?auto$/i.test(id)))
+    throw new Error(`${path}.match: "auto" can't be matched, because it isn't one specific model`);
   const providers =
     alias.providers === undefined ? undefined : strings(alias.providers, `${path}.providers`);
   return { name, strategy, source: { type: "match", ids, ...(providers ? { providers } : {}) } };

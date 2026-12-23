@@ -29,7 +29,8 @@ export default Plugin.define({
       });
     });
 
-    // Model transforms see only connected providers and rerun when that changes, so targets follow sign-ins.
+    // Model transforms run after every provider transform and see only available providers. They rerun when that changes,
+    // so routes hold only targets that exist. Built-in provider plugins have already adjusted the models copied here.
     await ctx.model.transform((editor) => {
       const models = editor.list().filter((model) => model.providerID !== ALIAS_PROVIDER);
       const routes = new Map<string, Route>();
@@ -46,7 +47,10 @@ export default Plugin.define({
           );
         for (const target of targets)
           editor.update(ALIAS_PROVIDER, targetID(alias, refOf(target)), (draft) => {
-            Object.assign(draft, targetFields(target));
+            Object.assign(
+              draft,
+              targetFields(target, editor.provider.get(target.providerID)?.provider.package),
+            );
           });
         editor.update(ALIAS_PROVIDER, alias, (draft) => {
           Object.assign(draft, aliasFields(name, targets));

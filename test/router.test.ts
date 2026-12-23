@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { shouldSwitch } from "../src/errors.ts";
 import { findTargets, mayMixVersions, modelKey, refOf } from "../src/match.ts";
-import { aliasFields, targetFields } from "../src/models.ts";
+import { aliasFields, targetFields, targetID } from "../src/models.ts";
 import { parseOptions } from "../src/options.ts";
 import { createRouter, type Route } from "../src/router.ts";
 
@@ -45,6 +45,8 @@ test("options: mistakes are named", () => {
   assert.throws(bad({ targets: ["a/b"], match: "b" }), /either/);
   assert.throws(bad({ targets: ["b"] }), /provider\/model/);
   assert.throws(bad({ targets: ["a/b#high"] }), /provider\/model/);
+  assert.throws(bad({ targets: ["a/b", "github-copilot/auto"] }), /auto can't be a target/);
+  assert.throws(bad({ match: "auto" }), /"auto" can't be matched/);
   assert.throws(bad({ targets: [] }), /non-empty/);
   assert.throws(bad({ targets: ["a/b"], providers: ["a"] }), /only applies/);
   assert.throws(bad({ match: "b", strategy: "random" }), /strategy/);
@@ -302,15 +304,25 @@ test("models: the alias is safe for every target", () => {
   assert.equal(fields.family, undefined);
 });
 
+test("models: a target's ID is its own and keeps the real model ID", () => {
+  const ids = ["copilot/claude-opus-5.6", "openrouter/anthropic/claude-opus-5.6"].map((ref) =>
+    targetID("opus", ref),
+  );
+  assert.equal(new Set(ids).size, 2);
+  assert.ok(ids.every((id) => id.includes("claude-opus-5.6")));
+});
+
 test("models: a target is a hidden copy that names its real provider", () => {
   const fields = targetFields(
     info({
       experimental: { speed: { base: "m", id: "fast", faster: true }, defaultVariant: "high" },
     }),
+    "provider-package",
   );
   assert.equal(fields.modelID, "real");
   assert.equal(fields.enabled, false);
-  assert.deepEqual(fields.providerOverride, { id: "p" });
-  assert.deepEqual(fields.experimental, { defaultVariant: "high" });
+  assert.equal(fields.package, "provider-package");
+  assert.equal(targetFields(info({ package: "own" }), "provider-package").package, "own");
+  assert.deepEqual(fields.experimental, { defaultVariant: "high", providerOverride: { id: "p" } });
   assert.equal("id" in fields || "providerID" in fields, false);
 });
